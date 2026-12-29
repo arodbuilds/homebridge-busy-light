@@ -2,6 +2,23 @@
 
 All notable changes to Busy Light are recorded here. Versions follow [semantic versioning](https://semver.org).
 
+## 1.0.2 (2026-12-29)
+
+Busy Light no longer says you are free when it cannot know. No configuration change.
+
+### Changed
+
+- When the status is unknown, the light turns off and the sensors show No Response in the Home app. Before, the bulb kept its last color, sometimes for hours, and the sensors turned off as if a meeting had ended. The sensors also show No Response from a restart until the calendars have been read.
+- The README has the Certified by Homebridge badge, which replaces the Verified program.
+
+### Fixed
+
+- With several calendars, one that could not be read was treated as empty, so the light stayed green through its meetings. Busy Light now never shows Available while a calendar cannot be read. Meetings on your other calendars still show, and Right now, the log and `homebridge-busy-light status` name the calendar that failed.
+- A calendar left out because of a mistake in its settings was treated the same way, and now counts as one that cannot be read.
+- A mistake in the `sensors`, `overrideSwitch`, `callSwitch` or `workingSwitch` setting removed accessories from the Home app, with their rooms and automations. They are now kept, showing No Response until the setting is put right.
+- If Busy Light could not start, its switches in the Home app still accepted a tap and did nothing. They now show No Response.
+- The log warned only once when a calendar stopped working. It now warns again every 6 hours while the problem lasts.
+
 ## 1.0.1 (2026-10-28)
 
 ### Added

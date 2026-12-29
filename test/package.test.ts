@@ -43,10 +43,10 @@ test('names and version', () => {
   assert.equal(packageVersion(), pkg.version);
 });
 
-test('version 1.0.1 as SPEC section 3 gives it, with no beta wording where a user reads it (build 3.3, Node 26 in 1.0.1)', () => {
+test('version 1.0.2 as SPEC section 3 gives it, with no beta wording where a user reads it', () => {
   const spec = fs.readFileSync(path.join(root, 'SPEC.md'), 'utf8');
   assert.equal(pkg.version, /^\| Version \| `([^`]+)`/m.exec(spec)![1]);
-  assert.equal(pkg.version, '1.0.1');
+  assert.equal(pkg.version, '1.0.2');
   assert.equal(pkg.description, /^\| Description \| "([^"]+)" \|$/m.exec(spec)![1]);
   assert.ok(!/beta/i.test(pkg.description));
   const schema = fs.readFileSync(path.join(root, 'config.schema.json'), 'utf8');

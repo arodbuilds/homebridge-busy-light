@@ -268,7 +268,7 @@ test('rule 8: an invalid scalar falls back to its default with one warning', () 
     'warn outOfOfficeWords: must be a list',
     'warn debug: must be true or false',
   ]);
-  assert.deepEqual(config, defaultConfig());
+  assert.deepEqual(config, { ...defaultConfig(), skipped: ['Calendars'] });
 });
 
 test('rule 8: intervals have upper bounds, so fetched data never goes stale between checks', () => {
@@ -526,4 +526,12 @@ test('rule 19: any source may have its own calendarSeconds from 60 to 600; inval
   ]);
   assert.deepEqual(config.calendars.map((c) => c.calendarSeconds), [60, 600, undefined, undefined, undefined, undefined, undefined]);
   assert.equal(config.calendarSeconds, 300);
+});
+
+test('rule 22 (1.0.2): a calendar entry left out for a mistake is named in skipped', () => {
+  const { config } = parseConfig({ calendars: [
+    { type: 'url', name: 'Work', url: 'http://calendar.example.com/a.ics' }, 'nothing',
+    { type: 'url', name: 'Home', url: 'https://calendar.example.com/a.ics' }, { type: 'url', name: 'home', url: 'https://calendar.example.com/b.ics' }] });
+  assert.deepEqual(config.calendars.map((c) => c.name), ['Home']);
+  assert.deepEqual(config.skipped, ['Work', 'Calendar 2', 'Calendar 4']);
 });

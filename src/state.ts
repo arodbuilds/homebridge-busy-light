@@ -65,6 +65,8 @@ export interface StateFile {
   reason: { source: string | null; until: string | null; app?: string } | null;
   override: boolean;
   sources: SourceStateEntry[];
+  /** The names of the calendars that count as not read (SPEC 6.5 item 3, from 1.0.2). */
+  unread?: string[];
   signIn: SignInState | null;
   /**
    * One entry per chosen bulb, or one entry as `light` was while none is chosen (SPEC 10.1 item 5, from build 3.2).
@@ -86,6 +88,11 @@ export function lightsOf(state: Pick<StateFile, 'lights' | 'light'>): LightState
     return state.lights;
   }
   return state.light ? [state.light] : [];
+}
+
+/** The calendars not read, when at least one other calendar was; empty when all were read or none (SPEC 12). */
+export function partlyUnread(sources: { name: string; events: number | null }[], unread: string[] = []): string[] {
+  return sources.some((s) => s.events !== null && !unread.includes(s.name)) ? unread : [];
 }
 
 export function stateFile(storageDir: string): string {

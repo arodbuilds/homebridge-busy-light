@@ -25,6 +25,8 @@ const PLACEHOLDERS: Record<string, string[]> = {
   'RIGHT_NOW.nothingUntil': ['{when}'],
   'RIGHT_NOW.meetingAt': ['{time}'],
   'RIGHT_NOW.notAnswering': ['{label}'],
+  'RIGHT_NOW.unknownPart': ['{names}'],
+  'RIGHT_NOW.unread': ['{names}'],
   'WHEN.tomorrow': ['{time}'],
   'WHEN.weekday': ['{weekday}', '{time}'],
   'WHEN.date': ['{Month day}', '{time}'],

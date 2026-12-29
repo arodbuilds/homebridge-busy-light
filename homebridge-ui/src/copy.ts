@@ -48,6 +48,10 @@ export const RIGHT_NOW = {
   noCalendars: 'Add a calendar to see your status here.',
   notStarted: 'Busy Light has not started yet. Save, then restart Homebridge.',
   unknown: 'Status unknown. None of your calendars could be read.',
+  /** While another calendar was read (SPEC 6.5 item 3, from 1.0.2). */
+  unknownPart: (names: string): string => `Status unknown. ${names} could not be read, so a meeting may be missing.`,
+  /** Under another status, while a calendar cannot be read. */
+  unread: (names: string): string => `${names} could not be read, so a meeting may be missing.`,
   /** A chosen bulb that did not answer its last send (SPEC 11.3 B, from build 3.3): it may still show an old color. */
   notAnswering: (label: string): string => `${label} is not answering, so it may still show an old color.`,
   stale: (relative: string): string => `Last updated ${relative}. Is Homebridge running?`,

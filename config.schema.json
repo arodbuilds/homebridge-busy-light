@@ -455,6 +455,7 @@
         },
         {
           "key": "calendars[].appPassword",
+          "type": "password",
           "condition": {
             "functionBody": "return model.calendars[arrayIndices].type === 'icloud';"
           }

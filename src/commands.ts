@@ -18,14 +18,14 @@ import { LightController, matchesBulb, readRememberedBulbs, withRemembered } fro
 import type { Log } from './log.js';
 import {
   bulbName, bulbNotAnswering, bulbNotNamed, bulbSilent, count, formatTime, microsoftCode, noBulb, noCalendars, notWorkingLine, statusLine, statusUnknown,
-  validation,
+  calendarsUnread, validation,
 } from './messages.js';
 import { MicrosoftAuth, TokenStore, tokenFile } from './microsoft.js';
 import { STATUS_NAMES, isStatusKey } from './model.js';
 import { PLATFORM_NAME, STORAGE_DIR } from './names.js';
 import { SourceRunner } from './sources.js';
 import type { SourceState } from './sources.js';
-import { lightsOf, readState } from './state.js';
+import { lightsOf, partlyUnread, readState } from './state.js';
 import { readInstanceId } from './status-api.js';
 import { isActive, resolve } from './status.js';
 
@@ -116,7 +116,10 @@ async function cmdStatus(storage: string, io: CliIo): Promise<number> {
     const until = state.reason?.until ? Date.parse(state.reason.until) : null;
     io.out(statusLine(STATUS_NAMES[state.status], state.reason ? { source: state.reason.source, until } : null, (io.now ?? Date.now)()));
   } else {
-    io.out(statusUnknown());
+    io.out(statusUnknown(partlyUnread(state.sources, state.unread)));
+  }
+  if (state.unread?.length && state.status && isStatusKey(state.status)) {
+    io.out(calendarsUnread(state.unread));
   }
   if (state.override) {
     io.out('The override switch is on.');
@@ -202,8 +205,11 @@ async function cmdCheck(storage: string, io: CliIo): Promise<number> {
       io.out('  Nothing on this calendar right now.');
     }
   }
-  const result = resolve(runners.map((r) => r.data()), false, now, { ignoreAllDayBusy: config.ignoreAllDayBusy });
-  io.out(result.status === 'unknown' ? statusUnknown() : statusLine(STATUS_NAMES[result.status], result.reason, now));
+  const unread = [...runners.filter((r) => r.unread(now)).map((r) => r.name), ...config.skipped];
+  const result = resolve(runners.map((r) => r.data()), false, now, { ignoreAllDayBusy: config.ignoreAllDayBusy }, undefined, unread.length > 0);
+  io.out(result.status === 'unknown'
+    ? statusUnknown(partlyUnread(runners.map((r) => r.stateEntry()), unread))
+    : statusLine(STATUS_NAMES[result.status], result.reason, now));
   for (const runner of runners) {
     runner.stop();
   }

@@ -312,7 +312,7 @@ test('the bulb is sent its color again every refreshSeconds, instantly, and neve
   assert.equal(lifxColors().length, 1);
 });
 
-test('Unknown turns every sensor off and leaves the bulb alone', async () => {
+test('Unknown turns the light off (SPEC 6.5 item 4, from 1.0.2)', async () => {
   const statuses: Status[] = [];
   make({ calendars: [{ type: 'url', name: 'Rota', url: FEED }], lifx: { enabled: true, host: DOOR.host, refreshSeconds: 60 } }, statuses);
   net.bulbs = [{ ...DOOR }];
@@ -331,13 +331,13 @@ test('Unknown turns every sensor off and leaves the bulb alone', async () => {
   assert.deepEqual(statuses, ['available', 'unknown']);
   assert.equal(clock.t, T0 + 15 * MIN, 'events stop counting 15 minutes after the last success');
   assert.equal(log.lines('warn').filter((l) => l.startsWith('Status unknown')).length, 1);
-  const sendsAtUnknown = lifxSends().length;
+  net.sent = [];
   for (let m = 16; m <= 30; m++) {
     clock.t = T0 + m * MIN;
     await engine!.tick();
   }
-  assert.equal(lifxSends().length, sendsAtUnknown, 'no send, not even a refresh, while unknown');
-  assert.ok(sendsAtUnknown >= sends);
+  assert.ok(sends > 0);
+  assert.ok(lifxSends().length > 0 && lifxColors().length === 0, 'only power off is sent again, never a color');
   assert.equal(readState(dir)!.status, 'unknown');
   assert.equal(readState(dir)!.reason, null);
 });
@@ -929,7 +929,7 @@ test('one silent bulb\'s tries do not hold up the next color on the bulb that an
 
 // Build 3.3: the review fixes (A1, A2 and A4 of the build prompt).
 
-test('the calendars going stale during the fade: Unknown sends the Available color once, then nothing (SPEC 6.7 item 4, 6.5 item 4)', async () => {
+test('the calendars going stale during the fade: Unknown turns the light off (SPEC 6.7 item 4, 6.5 item 4)', async () => {
   const start = T0 + 17 * MIN;
   const statuses: Status[] = [];
   const e = make({ calendars: [{ type: 'url', name: 'Rota', url: FEED }], lifx: { enabled: true, host: DOOR.host, refreshSeconds: 60 },
@@ -950,11 +950,11 @@ test('the calendars going stale during the fade: Unknown sends the Available col
   await e.idle();
   assert.deepEqual(statuses, ['available', 'unknown'], 'the events went stale 15 minutes after the last check that worked');
   assert.equal(e.meetingWarning, null);
-  assert.deepEqual(packets(), [['color', GREEN, FULL, 1000], ['power', FULL, 1000]], 'the Available color once, with the 1 second fade');
+  assert.deepEqual(packets(), [['power', 0, 1000]], 'off, with the 1 second fade');
   net.sent = [];
   await clock.advance(30 * MIN);
   await e.idle();
-  assert.deepEqual(packets(), [], 'then nothing: no refresh, and nothing at the meeting\'s start');
+  assert.ok(packets().every((p) => p[0] === 'power' && p[1] === 0), 'never a color, and nothing new at the meeting\'s start');
   assert.deepEqual(statuses, ['available', 'unknown']);
 });
 
@@ -1067,3 +1067,51 @@ test('at startup, a boundary that comes while the other calendars are read does 
     await e.idle();
     assert.deepEqual(statuses, ['inMeeting']);
   });
+
+// 1.0.2: the certification fixes.
+
+test('one calendar failing never shows Available; a meeting on the other still shows (SPEC 6.5 item 3)', async () => {
+  const statuses: Status[] = [];
+  const e = make({ calendars: [{ type: 'url', name: 'Home', url: FEED }, { type: 'url', name: 'Work', url: OTHER }],
+    statusInput: { enabled: true, key: 'k'.repeat(40) } }, statuses);
+  const start = T0 + 40 * MIN;
+  let up = true;
+  fake.on('https://calendar.example.com/', () => text(icsOf([['meeting', start, start + 30 * MIN]])));
+  fake.on('https://rota.example.net/', () => (up ? text(icsOf([])) : text('', 500)));
+  await e.tick();
+  assert.equal(e.status, 'available');
+  up = false;
+  for (let m = 3; m <= 24; m += 3) {
+    clock.t = T0 + m * MIN;
+    await e.tick();
+  }
+  assert.deepEqual(statuses, ['available', 'unknown']);
+  assert.ok(log.lines('warn').includes('Status unknown: Work could not be read, so a meeting may be missing.'));
+  assert.deepEqual(readState(dir)!.unread, ['Work']);
+  await e.report({ sender: 'Helper', status: 'available', app: null, via: 'api', auth: 'signed', ttlMs: 60_000 });
+  assert.equal(e.status, 'unknown', 'a report cannot say you are free either');
+  clock.t = start + MIN;
+  await e.tick();
+  assert.equal(e.status, 'inMeeting', 'the calendar that is read still counts');
+  up = true;
+  clock.t = start + 31 * MIN;
+  await e.tick();
+  assert.equal(e.status, 'available');
+  assert.deepEqual(readState(dir)!.unread, []);
+});
+
+test('the failure warning is written again every 6 hours while a calendar stays down (SPEC 8.3 item 3)', async () => {
+  const e = make({ calendars: [{ type: 'url', name: 'Work', url: FEED }] });
+  fake.on('https://calendar.example.com/', () => text('', 500));
+  const warnings = () => log.lines('warn').filter((l) => l.startsWith('Work: could not be read')).length;
+  for (let m = 0; m < 6 * 60; m += 15) {
+    clock.t = T0 + m * MIN;
+    await e.tick();
+  }
+  assert.equal(warnings(), 1);
+  for (let m = 6 * 60; m < 12 * 60; m += 15) {
+    clock.t = T0 + m * MIN;
+    await e.tick();
+  }
+  assert.equal(warnings(), 2);
+});
