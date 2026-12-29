@@ -8,7 +8,7 @@ import type { API, CharacteristicValue, DynamicPlatformPlugin, Logging, Platform
 import { AddressWatcher } from './address-watch.js';
 import type { AddressDeps } from './addresses.js';
 import { parseConfig } from './config.js';
-import type { BusyLightConfig } from './config.js';
+import type { BusyLightConfig, ConfigIssue } from './config.js';
 import { BusyLightEngine, ClockTimer, systemClock } from './engine.js';
 import type { Clock } from './engine.js';
 import { ensureStorageDir } from './files.js';
@@ -17,7 +17,7 @@ import { withDebug } from './log.js';
 import type { Log } from './log.js';
 import { HOME_APP_SENDER } from './inputs.js';
 import { callSwitchTimeout, validation } from './messages.js';
-import { SENSOR_NAMES, SENSOR_STATUSES } from './model.js';
+import { SENSOR_KEYS, SENSOR_NAMES, SENSOR_STATUSES } from './model.js';
 import type { SensorKey, Status } from './model.js';
 import { PLATFORM_NAME, PLUGIN_NAME, RESET_MARKER, packageVersion } from './names.js';
 import { readState } from './state.js';
@@ -40,9 +40,29 @@ export const OVERRIDE_UUID_SEED = 'busy-light:override';
 export const CALL_SWITCH_UUID_SEED = 'busy-light:call-switch';
 export const WORKING_SWITCH_UUID_SEED = 'busy-light:working-switch';
 
-/** Whether a sensor detects occupancy for a status. Unknown turns every sensor off. */
+/** Whether a sensor detects occupancy for a status. While it is unknown no sensor does, and all show No Response. */
 export function sensorOn(key: SensorKey, status: Status | null): boolean {
   return status !== null && status !== 'unknown' && status !== 'notWorking' && SENSOR_STATUSES[key].includes(status);
+}
+
+/**
+ * The accessories whose setting has a mistake in it, by UUID seed: whether they are wanted is not known, so none of
+ * them is removed (SPEC 7 item 6).
+ */
+export function doubtfulSeeds(issues: ConfigIssue[]): string[] {
+  const seeds: string[] = [];
+  for (const { path: at } of issues) {
+    if (/^sensors(\[|$)/.test(at)) {
+      seeds.push(...SENSOR_KEYS.map(sensorUuidSeed));
+    } else if (at === 'overrideSwitch') {
+      seeds.push(OVERRIDE_UUID_SEED);
+    } else if (at === 'callSwitch' || at === 'callSwitch.enabled') {
+      seeds.push(CALL_SWITCH_UUID_SEED);
+    } else if (at === 'workingSwitch' || at === 'workingSwitch.enabled') {
+      seeds.push(WORKING_SWITCH_UUID_SEED);
+    }
+  }
+  return seeds;
 }
 
 /** Test seams: a clock, a LIFX client, and the status input's server factory (so no test opens a socket). */
@@ -64,6 +84,9 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
   private readonly log: Log;
   private readonly cached = new Map<string, PlatformAccessory>();
   private readonly sensors = new Map<SensorKey, Service>();
+  /** What each sensor detects; null while the status is unknown, which the Home app shows as No Response (SPEC 7 item 10). */
+  private readonly detected = new Map<SensorKey, boolean | null>();
+  private readonly doubtful: string[];
   private overrideAccessory: PlatformAccessory | null = null;
   /** The On a Call switch (SPEC 18.9), when enabled. Its context holds `callOnAt`, the time it was turned on. */
   private callAccessory: PlatformAccessory | null = null;
@@ -80,6 +103,7 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
   ) {
     const { config, issues } = parseConfig(rawConfig);
     this.config = config;
+    this.doubtful = doubtfulSeeds(issues);
     this.clock = deps.clock ?? systemClock;
     this.callTimer = new ClockTimer(this.clock);
     this.log = withDebug(log, config.debug);
@@ -91,6 +115,9 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
         this.start();
       } catch (err) {
         this.log.error(`Could not start: ${(err as Error).message}`);
+        for (const accessory of this.cached.values()) {
+          this.noResponse(accessory);
+        }
       }
     });
     this.api.on('shutdown', () => {
@@ -99,6 +126,30 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
       this.stopCallTimer();
       this.engine?.stop();
     });
+  }
+
+  /** The error HomeKit shows as No Response. */
+  private unreachable(): Error {
+    return new this.api.hap.HapStatusError(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
+
+  /**
+   * An accessory kept but not in use, after a mistake in its setting or when Busy Light could not start: it shows No
+   * Response and refuses a change, instead of an old state and a switch that does nothing (SPEC 7 item 10).
+   */
+  private noResponse(accessory: PlatformAccessory): void {
+    const { Service: S, Characteristic: C } = this.api.hap;
+    const refuse = (): never => {
+      throw this.unreachable();
+    };
+    for (const [type, characteristic] of [[S.OccupancySensor, C.OccupancyDetected], [S.Switch, C.On]] as const) {
+      const found = accessory.getService(type)?.getCharacteristic(characteristic);
+      found?.onGet(refuse);
+      if (type === S.Switch) {
+        found?.onSet(refuse);
+      }
+      found?.updateValue(this.unreachable());
+    }
   }
 
   configureAccessory(accessory: PlatformAccessory): void {
@@ -176,23 +227,31 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
       const uuid = this.api.hap.uuid.generate(sensorUuidSeed(key));
       const name = `${this.config.name} ${SENSOR_NAMES[key]}`;
       keep.add(uuid);
-      const accessory = this.accessory(uuid, name);
+      const { accessory, renamed } = this.accessory(uuid, name);
       accessory.getService(S.AccessoryInformation)!
         .setCharacteristic(C.Manufacturer, MANUFACTURER)
         .setCharacteristic(C.Model, SENSOR_MODEL)
         .setCharacteristic(C.SerialNumber, key)
         .setCharacteristic(C.FirmwareRevision, version);
       const service = accessory.getService(S.OccupancySensor) ?? accessory.addService(S.OccupancySensor, name);
-      this.name(service, name);
-      service.updateCharacteristic(C.OccupancyDetected, C.OccupancyDetected.OCCUPANCY_NOT_DETECTED);
+      this.name(service, name, renamed);
       this.sensors.set(key, service);
+      service.getCharacteristic(C.OccupancyDetected).onGet(() => {
+        const on = this.detected.get(key) ?? null;
+        if (on === null) {
+          throw this.unreachable();
+        }
+        return on ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED;
+      });
+      // Not known until the calendars have been read.
+      this.show(key, null);
     }
 
     if (this.config.overrideSwitch) {
       const uuid = this.api.hap.uuid.generate(OVERRIDE_UUID_SEED);
       const name = `${this.config.name} Override`;
       keep.add(uuid);
-      const accessory = this.accessory(uuid, name);
+      const { accessory, renamed } = this.accessory(uuid, name);
       accessory.context.override = accessory.context.override === true;
       accessory.getService(S.AccessoryInformation)!
         .setCharacteristic(C.Manufacturer, MANUFACTURER)
@@ -200,7 +259,7 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
         .setCharacteristic(C.SerialNumber, 'override')
         .setCharacteristic(C.FirmwareRevision, version);
       const service = accessory.getService(S.Switch) ?? accessory.addService(S.Switch, name);
-      this.name(service, name);
+      this.name(service, name, renamed);
       service.updateCharacteristic(C.On, accessory.context.override);
       service.getCharacteristic(C.On)
         .onGet(() => accessory.context.override === true)
@@ -212,7 +271,7 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
       const uuid = this.api.hap.uuid.generate(CALL_SWITCH_UUID_SEED);
       const name = `${this.config.name} On a Call`;
       keep.add(uuid);
-      const accessory = this.accessory(uuid, name);
+      const { accessory, renamed } = this.accessory(uuid, name);
       if (typeof accessory.context.callOnAt !== 'number') {
         accessory.context.callOnAt = null;
       }
@@ -222,7 +281,7 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
         .setCharacteristic(C.SerialNumber, 'call-switch')
         .setCharacteristic(C.FirmwareRevision, version);
       const service = accessory.getService(S.Switch) ?? accessory.addService(S.Switch, name);
-      this.name(service, name);
+      this.name(service, name, renamed);
       service.updateCharacteristic(C.On, accessory.context.callOnAt !== null);
       service.getCharacteristic(C.On)
         .onGet(() => accessory.context.callOnAt !== null)
@@ -234,7 +293,7 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
       const uuid = this.api.hap.uuid.generate(WORKING_SWITCH_UUID_SEED);
       const name = `${this.config.name} Working`;
       keep.add(uuid);
-      const accessory = this.accessory(uuid, name);
+      const { accessory, renamed } = this.accessory(uuid, name);
       // It starts on (SPEC 7 item 9).
       accessory.context.working = accessory.context.working !== false;
       accessory.getService(S.AccessoryInformation)!
@@ -243,12 +302,21 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
         .setCharacteristic(C.SerialNumber, 'working-switch')
         .setCharacteristic(C.FirmwareRevision, version);
       const service = accessory.getService(S.Switch) ?? accessory.addService(S.Switch, name);
-      this.name(service, name);
+      this.name(service, name, renamed);
       service.updateCharacteristic(C.On, accessory.context.working);
       service.getCharacteristic(C.On)
         .onGet(() => accessory.context.working !== false)
         .onSet((value: CharacteristicValue) => this.setWorking(value === true));
       this.workingAccessory = accessory;
+    }
+
+    // A mistake in a setting never removes an accessory, with its room and automations.
+    const doubtful = new Set(this.doubtful.map((seed) => this.api.hap.uuid.generate(seed)));
+    for (const accessory of this.cached.values()) {
+      if (!keep.has(accessory.UUID) && doubtful.has(accessory.UUID)) {
+        keep.add(accessory.UUID);
+        this.noResponse(accessory);
+      }
     }
 
     const stale = [...this.cached.values()].filter((a) => !keep.has(a.UUID));
@@ -260,8 +328,10 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
     }
   }
 
-  private accessory(uuid: string, name: string): PlatformAccessory {
+  /** `renamed` is true for a new accessory and for one whose name in the settings changed. */
+  private accessory(uuid: string, name: string): { accessory: PlatformAccessory; renamed: boolean } {
     let accessory = this.cached.get(uuid);
+    const renamed = accessory?.displayName !== name;
     if (!accessory) {
       accessory = new this.api.platformAccessory(name, uuid);
       this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
@@ -270,17 +340,18 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
       accessory.displayName = name;
       this.api.updatePlatformAccessories([accessory]);
     }
-    return accessory;
+    return { accessory, renamed };
   }
 
   /** The service name, and ConfiguredName where the service supports it (Homebridge 2, SPEC 7 item 7). */
   // TODO(alex): HAP-NodeJS 2.2 lists ConfiguredName on neither OccupancySensor nor Switch, so this sets Name only.
   // Many Homebridge 2 plugins add it as an optional characteristic anyway; say if that is wanted.
-  private name(service: Service, name: string): void {
+  // It is set only for a new or renamed accessory, so a name changed in the Home app stays (SPEC 7 item 7).
+  private name(service: Service, name: string, renamed: boolean): void {
     const C = this.api.hap.Characteristic;
     service.setCharacteristic(C.Name, name);
     const configured = C.ConfiguredName;
-    if (configured && (service.testCharacteristic(configured) || service.optionalCharacteristics.some((c) => c.UUID === configured.UUID))) {
+    if (renamed && configured && (service.testCharacteristic(configured) || service.optionalCharacteristics.some((c) => c.UUID === configured.UUID))) {
       service.setCharacteristic(configured, name);
     }
   }
@@ -368,26 +439,27 @@ export class BusyLightPlatform implements DynamicPlatformPlugin {
     return this.callAccessory;
   }
 
-  /** Every sensor follows the status; unknown and not working turn them all off. Meeting Soon follows the warning. */
+  /** Every sensor follows the status: not working turns them all off, and unknown shows No Response (SPEC 7 item 10). */
   showStatus(status: Status): void {
-    const C = this.api.hap.Characteristic;
-    for (const [key, service] of this.sensors) {
-      if (key === 'meetingSoon') {
-        if (status === 'unknown' || status === 'notWorking') {
-          service.updateCharacteristic(C.OccupancyDetected, C.OccupancyDetected.OCCUPANCY_NOT_DETECTED);
-        }
-        continue;
-      }
-      service.updateCharacteristic(C.OccupancyDetected,
-        sensorOn(key, status) ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED);
+    for (const key of this.sensors.keys()) {
+      // Meeting Soon follows the warning, which only runs while the status is Available.
+      const on = key === 'meetingSoon' ? status === 'available' && this.detected.get(key) === true : sensorOn(key, status);
+      this.show(key, status === 'unknown' ? null : on);
     }
   }
 
   /** The Meeting Soon sensor detects occupancy during the meeting warning (SPEC 6.7 item 5, 7). */
   showMeetingSoon(on: boolean): void {
+    if (this.sensors.has('meetingSoon') && (on || this.detected.get('meetingSoon') !== null)) {
+      this.show('meetingSoon', on);
+    }
+  }
+
+  private show(key: SensorKey, on: boolean | null): void {
     const C = this.api.hap.Characteristic;
-    this.sensors.get('meetingSoon')?.updateCharacteristic(C.OccupancyDetected,
-      on ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED);
+    this.detected.set(key, on);
+    this.sensors.get(key)?.getCharacteristic(C.OccupancyDetected).updateValue(on === null ? this.unreachable()
+      : on ? C.OccupancyDetected.OCCUPANCY_DETECTED : C.OccupancyDetected.OCCUPANCY_NOT_DETECTED);
   }
 
   /** The sensors currently in use, by key (for tests). */
