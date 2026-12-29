@@ -16,7 +16,7 @@ import { STATUS_NAMES } from './model.js';
 import type { Status } from './model.js';
 import { SourceRunner } from './sources.js';
 import { readInstanceId } from './status-api.js';
-import { writeState } from './state.js';
+import { partlyUnread, writeState } from './state.js';
 import type { AddressChange, StateFile } from './state.js';
 import { freshData, meetingAhead, nextBoundary, resolve } from './status.js';
 import type { InputReport, Reason, Resolution } from './status.js';
@@ -183,6 +183,11 @@ export class BusyLightEngine {
     return via === 'api' ? this.config.statusInput.enabled : this.config.callSwitch.enabled;
   }
 
+  /** The calendars that cannot be read now, by name: no fresh events, or an entry with a mistake in it (SPEC 6.5 item 3). */
+  private unread(now: number): string[] {
+    return [...this.sources.filter((s) => s.unread(now)).map((s) => s.name), ...this.config.skipped];
+  }
+
   /** The unexpired reports of the channels that are on. */
   private reports(now: number): InputReport[] {
     return this.inputs.active(now, (via) => this.channelOn(via));
@@ -203,7 +208,7 @@ export class BusyLightEngine {
         this.log.info(microsoftExperimental(source.config.name));
       }
     }
-    if (this.sources.length === 0) {
+    if (this.sources.length === 0 && this.config.skipped.length === 0) {
       this.log.warn(noCalendars());
     }
     if (!this.working) {
@@ -329,21 +334,28 @@ export class BusyLightEngine {
     const inputsOn = this.config.statusInput.enabled || this.config.callSwitch.enabled;
     // The Working switch off comes before every rule (SPEC 6.6); reports and boundaries are still tracked.
     const result: Resolution | { status: 'notWorking'; reason: null } = this.working
-      ? resolve(this.sources.map((s) => s.data()), this.override, now, this.resolveOptions, { on: inputsOn, reports: this.reports(now) })
+      ? resolve(this.sources.map((s) => s.data()), this.override, now, this.resolveOptions, { on: inputsOn, reports: this.reports(now) },
+        this.unread(now).length > 0)
       : { status: 'notWorking', reason: null };
+    if (result.status === 'unknown' && this.status === null && this.sources.some((s) => s.checking)) {
+      // A report or a switch came before the calendars were first tried: nothing is known to have failed yet.
+      return;
+    }
     const changed = result.status !== this.status;
     this.reason = result.reason;
     // SPEC 6.7: the meeting warning, while the status is Available and a calendar meeting is that close.
     const ahead = result.status === 'available' ? this.meetingAhead(now) : null;
     const warning = ahead !== null && ahead - now <= this.config.meetingWarningSeconds * 1000 ? { meetingAt: ahead } : null;
     const hadWarning = this.meetingWarning !== null;
+    // With nothing set up yet there is nothing to show, so the bulb is not touched (SPEC 6.5 item 5).
+    const lit = result.status !== 'unknown' || this.sources.length + this.config.skipped.length > 0;
     const warningChanged = (warning?.meetingAt ?? null) !== (this.meetingWarning?.meetingAt ?? null);
     this.meetingWarning = warning;
     if (changed) {
       this.status = result.status;
       if (result.status === 'unknown') {
-        if (this.sources.length > 0) {
-          this.log.warn(statusUnknown());
+        if (lit) {
+          this.log.warn(statusUnknown(partlyUnread(this.sources.map((s) => s.stateEntry()), this.unread(now))));
         }
       } else if (result.status !== 'notWorking') {
         // Not working has the Working lines instead (SPEC 6.6 item 3).
@@ -357,14 +369,11 @@ export class BusyLightEngine {
       if (warning) {
         // Available began inside the warning time: the fade starts from the Available color (SPEC 6.7 item 3).
         this.sendWarning(warning, now, true);
-      } else if (result.status !== 'unknown') {
+      } else if (lit) {
+        // Unknown turns the light off: the last color would say something that is no longer known (SPEC 6.5 item 4).
         this.send(result.status, CHANGE_DURATION_MS, now);
-      } else if (hadWarning) {
-        // Unknown ended the warning: the Available color once, so the fade does not finish on the In a meeting color while
-        // nothing is known; after that the bulb is left alone (SPEC 6.5 item 4, 6.7 item 4).
-        this.send('available', CHANGE_DURATION_MS, now);
       }
-    } else if (result.status !== 'unknown') {
+    } else if (lit) {
       if (warningChanged) {
         this.options.onMeetingSoon?.(warning !== null);
         this.writeState();
@@ -405,7 +414,7 @@ export class BusyLightEngine {
    * meeting, while the settings allow a warning (on, the In a meeting color not off, working); null otherwise.
    */
   private meetingAhead(now: number): number | null {
-    if (this.config.meetingWarningSeconds <= 0 || !this.working || this.config.colors.inMeeting === 'off') {
+    if (this.config.meetingWarningSeconds <= 0 || !this.working || this.config.colors.inMeeting === 'off' || this.unread(now).length > 0) {
       return null;
     }
     const fresh = freshData(this.sources.map((s) => s.data()), now);
@@ -429,14 +438,14 @@ export class BusyLightEngine {
 
   /**
    * Puts a status's color on every bulb's lane, without waiting for the answers (SPEC 13.3 item 1); not working turns
-   * the light off, whatever the Offline color (SPEC 6.6 item 1).
+   * the light off, whatever the Offline color (SPEC 6.6 item 1), and so does unknown (6.5 item 4).
    */
-  private send(status: Exclude<Status, 'unknown'>, durationMs: number, now: number): void {
+  private send(status: Status, durationMs: number, now: number): void {
     if (!this.light.enabled) {
       return;
     }
     this.lastSendAt = now;
-    this.light.send(status === 'notWorking' ? 'off' : this.config.colors[status], durationMs)
+    this.light.send(status === 'notWorking' || status === 'unknown' ? 'off' : this.config.colors[status], durationMs)
       .catch((err: unknown) => this.log.error(`Unexpected error: ${(err as Error).message}`));
   }
 
@@ -489,6 +498,7 @@ export class BusyLightEngine {
         : null,
       override: this.override,
       sources: this.sources.map((s) => s.stateEntry()),
+      unread: this.sources.some((s) => s.checking) ? [] : this.unread(this.clock.now()),
       signIn: waiting && code
         ? { id: waiting.config.id, verificationUri: code.verificationUri, userCode: code.userCode, expiresAt: new Date(code.expiresAt).toISOString() }
         : null,

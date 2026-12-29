@@ -56,8 +56,11 @@ export function renderRightNow(app: App, container: HTMLElement): void {
     container.appendChild(paragraph(RIGHT_NOW.notStarted, 'bl-empty bl-now-empty'));
     return;
   }
+  const unread = status.unread ?? [];
   if (status.status === 'unknown') {
-    container.appendChild(el('div', { class: 'alert alert-warning py-2 px-3 mb-2 bl-now-unknown', role: 'status' }, RIGHT_NOW.unknown));
+    const part = status.sources.some((s) => s.events !== null && !unread.includes(s.name)) && unread.length > 0;
+    container.appendChild(el('div', { class: 'alert alert-warning py-2 px-3 mb-2 bl-now-unknown', role: 'status' },
+      part ? RIGHT_NOW.unknownPart(unread.join(', ')) : RIGHT_NOW.unknown));
   } else if (status.status === 'notWorking') {
     // The Working switch is off (SPEC 6.6): the light is off, so the Off swatch.
     container.appendChild(el('div', { class: 'bl-now bl-now-not-working', role: 'status' },
@@ -75,6 +78,9 @@ export function renderRightNow(app: App, container: HTMLElement): void {
         el('div', { class: 'form-text bl-now-line' }, reasonLine(status)),
       ),
     ));
+  }
+  if (unread.length > 0 && status.status !== 'unknown' && status.status !== 'notWorking') {
+    container.appendChild(paragraph(RIGHT_NOW.unread(unread.join(', ')), 'form-text bl-now-unread'));
   }
   // A chosen bulb that did not answer its last send keeps its last color, so it may still show an old one (SPEC 11.3 B,
   // from build 3.3), and so may a bulb of lifx.bulbs not found since startup, named by a search in this visit if one

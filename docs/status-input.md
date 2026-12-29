@@ -134,7 +134,7 @@ Busy Light's current overall status, for apps that want to show it.
 }
 ```
 
-1. `status` is one of the statuses in section 1 (never `clear`), `tentative` (from a calendar), `unknown` when Busy Light has no fresh information, or, from Busy Light 0.1.0-beta.5, `notWorking` while the user's Working switch is off (see the `POST /v1/status` response above).
+1. `status` is one of the statuses in section 1 (never `clear`), `tentative` (from a calendar), `unknown` when Busy Light has no fresh information or, from 1.0.2, cannot read one of the user's calendars and so cannot say they are available, or, from Busy Light 0.1.0-beta.5, `notWorking` while the user's Working switch is off (see the `POST /v1/status` response above).
 2. `reason` is null while the status is `unknown` or `notWorking`. Otherwise `reason.source` is the name of the active sender that decided the status, or null when something else decided it (a calendar, Teams, or the user's override switch). A sender learns nothing about calendars or events, so `reason.until` is always null.
 3. `senders` lists the active senders. `app` is null when the sender named none. The On a Call switch appears as the sender `Home app`, with `app` and `expiresAt` null (it turns itself off on its own schedule, section 3).
 

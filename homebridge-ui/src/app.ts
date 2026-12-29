@@ -41,6 +41,8 @@ export interface StatusData {
   reason: { source: string | null; until: string | null; app?: string } | null;
   override: boolean;
   sources: StatusSource[];
+  /** The calendars that count as not read (SPEC 6.5 item 3, from 1.0.2). */
+  unread?: string[];
   signIn: unknown;
   /** Before build 3.2: the one bulb. Read through `lightsOf`. */
   light?: LightEntry | null;

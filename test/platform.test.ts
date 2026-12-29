@@ -110,6 +110,12 @@ const service = (platform: BusyLightPlatform, key: SensorKey) => platform.sensor
 const detected = (platform: BusyLightPlatform, key: SensorKey) =>
   service(platform, key).getCharacteristic(C.OccupancyDetected).value === C.OccupancyDetected.OCCUPANCY_DETECTED;
 
+/** HomeKit gets an error for a read, which the Home app shows as No Response. */
+async function noResponse(of: hap.Service, type: typeof C.On): Promise<void> {
+  await assert.rejects(async () => of.getCharacteristic(type).handleGetRequest(),
+    (err) => err === hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE, of.displayName);
+}
+
 test('the default sensors are the three roll-ups, named from the platform name', () => {
   const { api } = launch({});
   assert.deepEqual(api.registered.map((a) => a.displayName), ['Busy Light Available', 'Busy Light Busy', 'Busy Light Out of Office']);
@@ -171,14 +177,19 @@ test('roll-up mapping', () => {
   assert.deepEqual(on('notWorking'), [], 'not working turns every sensor off (SPEC 6.6)');
 });
 
-test('the sensors follow the status, and Unknown turns them all off', async () => {
+test('the sensors follow the status, and Unknown shows No Response (SPEC 7 item 10)', async () => {
   const { platform } = launch({ sensors: [...SENSOR_KEYS], calendars: [{ type: 'url', name: 'Rota', url: 'https://calendar.example.com/a.ics' }] });
   await settle();
   await platform.engine!.idle();
   assert.equal(platform.engine!.status, 'inMeeting');
   assert.deepEqual(SENSOR_KEYS.filter((k) => detected(platform, k)), ['busyAny', 'inMeeting']);
   platform.showStatus('unknown');
-  assert.deepEqual(SENSOR_KEYS.filter((k) => detected(platform, k)), []);
+  for (const key of SENSOR_KEYS) {
+    await noResponse(service(platform, key), C.OccupancyDetected);
+  }
+  platform.showStatus('available');
+  assert.deepEqual(SENSOR_KEYS.filter((k) => detected(platform, k)), ['available']);
+  assert.equal(await service(platform, 'available').getCharacteristic(C.OccupancyDetected).handleGetRequest(), 1);
 });
 
 test('the override switch forces Do not disturb at once and survives a restart', async () => {
@@ -216,8 +227,10 @@ test('validation lines are logged, and an invalid source does not stop the platf
   assert.deepEqual(log.lines('error'), ['calendars[0].url: must start with https:// or webcal://']);
   assert.deepEqual(log.lines('warn').slice(0, 2), [
     'pollSeconds: must be a whole number from 15 to 240',
-    'No calendars are set up yet. Open the plugin settings to add one.',
-  ]);
+  ], 'a calendar with a mistake is not a missing one');
+  await settle();
+  await platform.engine!.idle();
+  assert.equal(platform.engine!.status, 'unknown', 'the skipped calendar counts as not read (SPEC 9.1 item 22)');
   assert.equal(platform.config.pollSeconds, 30);
 });
 
@@ -506,4 +519,40 @@ test('the Meeting Soon sensor detects occupancy during the meeting warning (SPEC
   await clock.advance(3 * 60_000);
   await platform.engine!.idle();
   assert.deepEqual([detected(platform, 'available'), detected(platform, 'meetingSoon')], [false, false]);
+});
+
+// 1.0.2: the certification fixes.
+
+test('at startup the sensors show No Response until the calendars have been read (SPEC 7 item 10)', async () => {
+  const { platform } = launch({ calendars: [{ type: 'url', name: 'Rota', url: 'https://calendar.example.com/a.ics' }] });
+  await noResponse(service(platform, 'available'), C.OccupancyDetected);
+  await settle();
+  await platform.engine!.idle();
+  assert.equal(await service(platform, 'busyAny').getCharacteristic(C.OccupancyDetected).handleGetRequest(), 1);
+});
+
+test('a mistake in a setting keeps its accessories, which show No Response (SPEC 7 item 6)', async () => {
+  const good = { sensors: ['available', 'offline'], overrideSwitch: true, callSwitch: { enabled: true }, workingSwitch: { enabled: true } };
+  const cached = launch(good).api.registered;
+  assert.equal(cached.length, 5);
+  const { api } = launch({ sensors: ['available', 'ofline'], overrideSwitch: 'yes', callSwitch: 'on', workingSwitch: { enabled: 1 } }, cached);
+  assert.deepEqual(api.unregistered, []);
+  assert.deepEqual(api.registered, []);
+  await noResponse(cached[1].getService(S.OccupancySensor)!, C.OccupancyDetected);
+  for (const accessory of cached.slice(2)) {
+    await noResponse(accessory.getService(S.Switch)!, C.On);
+    await assert.rejects(async () => accessory.getService(S.Switch)!.getCharacteristic(C.On).handleSetRequest(true));
+  }
+  assert.equal(launch({ sensors: ['available'] }, cached).api.unregistered.length, 4, 'settings without a mistake remove what is not wanted');
+});
+
+test('when Busy Light cannot start, saved accessories show No Response and refuse a change (SPEC 7 item 10)', async () => {
+  const cached = launch({ overrideSwitch: true }).api.registered;
+  fs.rmSync(`${dir}/busy-light`, { recursive: true, force: true });
+  fs.writeFileSync(`${dir}/busy-light`, 'in the way');
+  const { log } = launch({ overrideSwitch: true }, cached);
+  assert.ok(log.lines('error').some((l) => l.startsWith('Could not start: ')));
+  const override = cached.find((a) => a.UUID === hap.uuid.generate(OVERRIDE_UUID_SEED))!.getService(S.Switch)!;
+  await noResponse(override, C.On);
+  await assert.rejects(async () => override.getCharacteristic(C.On).handleSetRequest(true));
 });

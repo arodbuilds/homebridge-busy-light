@@ -118,6 +118,8 @@ export interface WorkingSwitchConfig {
 export interface BusyLightConfig {
   name: string;
   calendars: SourceConfig[];
+  /** The names of calendar entries left out because of a mistake in them (SPEC 9.1 item 22). They count as not read. */
+  skipped: string[];
   /** `#RRGGBB` in upper case, or `off`. */
   colors: Record<StatusKey, string>;
   lifx: LifxConfig;
@@ -166,6 +168,7 @@ export function defaultConfig(): BusyLightConfig {
   return {
     name: DEFAULT_NAME,
     calendars: [],
+    skipped: [],
     colors: { ...DEFAULT_COLORS },
     lifx: { enabled: false, bulbs: [], hosts: [], brightness: 100, refreshSeconds: 300 },
     sensors: [...DEFAULT_SENSORS],
@@ -517,12 +520,20 @@ function readSource(raw: unknown, path: string, issues: Issues): SourceConfig | 
   return source;
 }
 
-function readSources(raw: unknown, issues: Issues): SourceConfig[] {
+/** The name a skipped calendar entry is shown by: its own when that can be shown, else its place in the list. */
+function skippedName(raw: unknown, index: number): string {
+  const name = isObject(raw) ? optionalText(raw.name) : null;
+  return name !== null && [...name].length <= 64 && !hasControl(name) ? name : `Calendar ${index + 1}`;
+}
+
+/** The usable calendars, and in `skipped` the names of the entries left out because of a mistake (SPEC 9.1 item 22). */
+function readSources(raw: unknown, skipped: string[], issues: Issues): SourceConfig[] {
   if (isMissing(raw)) {
     return [];
   }
   if (!Array.isArray(raw)) {
     issues.warn('calendars', 'must be a list');
+    skipped.push('Calendars');
     return [];
   }
   const out: SourceConfig[] = [];
@@ -530,18 +541,22 @@ function readSources(raw: unknown, issues: Issues): SourceConfig[] {
     const path = `calendars[${i}]`;
     const source = readSource(item, path, issues);
     if (!source) {
+      skipped.push(skippedName(item, i));
       return;
     }
     if (out.some((s) => s.name.toLowerCase() === source.name.toLowerCase())) {
       issues.error(`${path}.name`, 'must be unique');
+      skipped.push(skippedName(null, i));
       return;
     }
     if (out.some((s) => s.id === source.id)) {
       issues.error(`${path}.id`, `${source.id} is already used by another calendar`);
+      skipped.push(skippedName(item, i));
       return;
     }
     if (source.type === 'microsoft' && source.useTeamsStatus && out.some((s) => s.type === 'microsoft' && s.useTeamsStatus)) {
       issues.error(`${path}.useTeamsStatus`, 'only one Microsoft 365 calendar can use Teams status');
+      skipped.push(skippedName(item, i));
       return;
     }
     out.push(source);
@@ -697,7 +712,7 @@ export function parseConfig(raw: unknown): { config: BusyLightConfig; issues: Co
   const config = defaultConfig();
   const block: Record<string, unknown> = isObject(raw) ? raw : {};
   config.name = readText(block.name, 'name', DEFAULT_NAME, issues) || DEFAULT_NAME;
-  config.calendars = readSources(block.calendars, issues);
+  config.calendars = readSources(block.calendars, config.skipped, issues);
   config.colors = readColors(block.colors, issues);
   config.lifx = readLifx(block.lifx, issues);
   config.sensors = readSensors(block.sensors, issues);

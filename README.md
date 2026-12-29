@@ -1,11 +1,6 @@
 <img src="assets/busy-light-banner.png" alt="Busy Light for Homebridge: your calendar and Teams status on a light." width="100%">
 
-<!--
-verified-by-homebridge: this plugin has not been through Homebridge verification yet.
-Do not claim it. Once the plugin is verified, replace this comment with the badge:
-[![verified-by-homebridge](https://badgen.net/badge/homebridge/verified/purple)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins)
--->
-
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-busy-light.json&style=flat)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![npm version](https://img.shields.io/npm/v/homebridge-busy-light)](https://www.npmjs.com/package/homebridge-busy-light)
 [![npm downloads](https://img.shields.io/npm/dt/homebridge-busy-light)](https://www.npmjs.com/package/homebridge-busy-light)
 [![License](https://img.shields.io/github/license/arodbuilds/homebridge-busy-light)](LICENSE)
@@ -94,7 +89,7 @@ All-day events marked busy or tentative are ignored by default, so a reminder th
 
 Calendars have no out of office setting of their own, so for iCloud, Google and calendar links an event counts as out of office when its title contains one of the out of office words (by default: Out of office, OOO, Vacation, PTO). Invitations you declined are ignored when Busy Light knows your address (your Apple Account email, or the email you give for Google).
 
-If none of your calendars can be read for 15 minutes, no app is reporting a status, and Teams status (if you use it) cannot be read either, the status becomes unknown: every sensor turns off and the bulb is left as it is, so a meeting never sticks because a calendar became unreachable. (During the meeting warning the bulb goes back to the Available color first, rather than finish fading to red.)
+If any of your calendars cannot be read for 15 minutes, Busy Light no longer says you are Available, since that calendar may hold a meeting. A meeting or another busy status that it does know about still shows; otherwise the status becomes unknown: the light turns off and the sensors show No Response in the Home app, until the calendar can be read again. Right now and the log name the calendar.
 
 **Not working.** With the Working switch added (see [Lights](#lights)), turning it off puts Busy Light in a state of its own above everything in the table, the override switch included: the bulb turns off and every sensor turns off, whatever your calendars, Teams or other apps say. Busy Light keeps reading your calendars and listening to apps meanwhile, so turning the switch on shows the right status at once.
 
@@ -107,7 +102,7 @@ Requirements: Node.js 20, 22, 24 or 26 (20.18 and 22.10 at least), and Homebridg
 
 Then open Busy Light's settings (the plugin's menu, then Plugin Config), add a calendar, click Save and restart Homebridge.
 
-The exact package name matters in the search: Busy Light is not verified yet, and "Busy Light" alone also matches other plugins.
+The exact package name matters in the search: "Busy Light" alone also matches other plugins.
 
 ## The settings page
 
@@ -228,7 +223,7 @@ The list shows the statuses your setup can produce. With calendars alone (an Out
 
 - The fade is one command to the bulb, timed to end as the meeting starts, so the bulb fades by itself.
 - It starts only when the status is Available and the next change is a meeting in one of your calendars: Teams and other apps cannot start it, it never starts while another status shows, and it does not start between back-to-back meetings. A meeting added less than the warning time ahead starts its fade at once.
-- If the meeting is cancelled or a call starts during the fade, the light changes at once. If your calendars cannot be read during the fade, the light goes back to the Available color and is then left alone.
+- If the meeting is cancelled or a call starts during the fade, the light changes at once. If your calendars cannot be read during the fade, the light turns off.
 - With Available set to Off, the warning fades up from a dim In a meeting color; with In a meeting set to Off, there is no warning.
 - Right now says "A meeting starts at 2:30 PM." meanwhile, and an optional Busy Light Meeting Soon sensor (under Lights) detects occupancy.
 
@@ -415,7 +410,9 @@ Add `-U <path>` to use a Homebridge storage directory other than `/var/lib/homeb
 
 **Start with the calendar cards and Right now.** Each card shows its state and, when something is wrong, the reason. From a terminal, `homebridge-busy-light check` shows the same, using the same code as the plugin (see [Command line](#command-line) for the form that works on the Homebridge Raspberry Pi image).
 
-**"Status unknown. None of your calendars could be read."** None of your calendars has answered for 15 minutes. The cards (and the log) say why for each one, for example `Family: could not be read (p01-caldav.icloud.com answered HTTP 503). Trying again in 1 minute.` Busy Light retries after 1, 2, 5 and then every 15 minutes.
+**"Status unknown", the light is off, or the sensors show No Response.** At least one of your calendars has not answered for 15 minutes, or its settings have a mistake, so Busy Light cannot say you are free. Right now names it. If you no longer use that calendar, remove it. The cards (and the log) say why for each one, for example `Family: could not be read (p01-caldav.icloud.com answered HTTP 503). Trying again in 1 minute.` Busy Light retries after 1, 2, 5 and then every 15 minutes.
+
+**One accessory shows No Response.** Its setting in `config.json` has a mistake, which the log names at startup. Busy Light keeps the accessory, with its room and automations, until the setting is put right.
 
 **iCloud: "did not accept that Apple Account email and app-specific password".** Check the Apple Account email, and create a new app-specific password. Your normal Apple Account password does not work here.
 

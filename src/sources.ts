@@ -11,6 +11,7 @@ import { ICloudSource } from './icloud.js';
 import type { Log } from './log.js';
 import { calendarsNotInUse, icloudDiscovery, icloudRejected, listedCalendarGone, repeatLimit, sourceFailed, sourceRecovered } from './messages.js';
 import { MicrosoftAuth, TokenStore, tokenFile } from './microsoft.js';
+import { EVENTS_FRESH_MS } from './status.js';
 import type { CalEvent, Presence, SourceData } from './status.js';
 import { UrlSource } from './url-source.js';
 
@@ -18,6 +19,8 @@ export type SourceState = 'checking' | 'connected' | 'signInNeeded' | 'notReacha
 
 /** After a failure a source is tried again after 1, 2, 5 and then 15 minutes (SPEC 8.3 item 1). */
 export const RETRY_MS = [60_000, 120_000, 300_000, 900_000];
+/** While a source stays down its warning is written again this often (SPEC 8.3 item 3). */
+export const WARN_AGAIN_MS = 6 * 3_600_000;
 /** iCloud Sign-in needed is tried hourly only, so a wrong password cannot lock the Apple Account (item 2). */
 export const ICLOUD_SIGN_IN_RETRY_MS = 3_600_000;
 
@@ -102,6 +105,8 @@ export class SourceRunner {
   private presence: Presence | null = null;
   /** A failure warning was written and no recovery line yet. */
   private warned = false;
+  /** When the failure warning was last written. */
+  private warnedAt = 0;
   /** Listed calendars reported missing, so the "Listed calendar gone" line is written once until each is found again. */
   private readonly gone = new Set<string>();
   /** The "Repeat limit" line was written: it is written once per source (SPEC 5.4 item 3). */
@@ -210,6 +215,17 @@ export class SourceRunner {
     };
   }
 
+  /** True when this source reads a calendar and has no fresh events from it (SPEC 6.5 item 3). */
+  unread(now: number): boolean {
+    const part = this.calendarPart;
+    return part !== null && (part.lastSuccess === null || now - part.lastSuccess >= EVENTS_FRESH_MS);
+  }
+
+  /** True until every part has been tried once. */
+  get checking(): boolean {
+    return this.parts().some((p) => p.lastAttempt === null);
+  }
+
   stateEntry(): SourceStateEntry {
     const attempts = this.parts().map((p) => p.lastAttempt).filter((t): t is number => t !== null);
     let error = this.state === 'connected' || this.state === 'checking' ? null : this.worstError();
@@ -295,9 +311,11 @@ export class SourceRunner {
       const line = this.failureLine(failure, delay);
       // Presence and calendar run in parallel, so both can see the source as working before either fails:
       // the warning is written once per source.
-      if (line.level === 'warn' && !failed(before) && !this.warned) {
+      const again = this.warned && this.now() - this.warnedAt >= WARN_AGAIN_MS;
+      if (line.level === 'warn' && ((!failed(before) && !this.warned) || again)) {
         this.log.warn(line.text);
         this.warned = true;
+        this.warnedAt = this.now();
       } else {
         this.log.debug(line.text);
       }

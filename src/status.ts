@@ -327,12 +327,16 @@ export interface Inputs {
  * The status from every source, applying freshness (SPEC 6.5). With sources configured and no fresh data and no
  * report, or with no sources and both input channels off, the status is `unknown`. A report counts as fresh data.
  * The override switch wins even then, since it is the person's own choice and needs no data.
+ *
+ * `unread` says that a calendar could not be read (or its settings are wrong). Available is then unknown too: that
+ * calendar may hold a meeting, so nothing can say the person is free. Every other status still shows (SPEC 6.5 item 3).
  */
 export function resolve(sources: SourceData[], override: boolean, now: number, opts: ResolveOptions,
-  inputs: Inputs = { on: false, reports: [] }): Resolution {
+  inputs: Inputs = { on: false, reports: [] }, unread = false): Resolution {
   const fresh = freshData(sources, now);
   if (!override && !fresh.anyFresh && inputs.reports.length === 0 && (sources.length > 0 || !inputs.on)) {
     return { status: 'unknown', reason: null };
   }
-  return resolveStatus(override, fresh.presence, fresh.events, now, opts, inputs.reports);
+  const result = resolveStatus(override, fresh.presence, fresh.events, now, opts, inputs.reports);
+  return unread && result.status === 'available' ? { status: 'unknown', reason: null } : result;
 }

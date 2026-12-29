@@ -148,8 +148,14 @@ export function statusLine(displayName: string, reason: { source: string | null;
   return parts.length ? `Status: ${displayName} (${parts.join(', ')}).` : `Status: ${displayName}.`;
 }
 
-export function statusUnknown(): string {
-  return 'Status unknown: none of your calendars could be read.';
+/** SPEC 10.2 item 1 and 11.3 B: under a status shown while a calendar cannot be read. */
+export function calendarsUnread(names: string[]): string {
+  return `${names.join(', ')} could not be read, so a meeting may be missing.`;
+}
+
+/** With `unread`, the calendars not read while another was (SPEC 6.5 item 3); without, none could be read. */
+export function statusUnknown(unread: string[] = []): string {
+  return unread.length ? `Status unknown: ${calendarsUnread(unread)}` : 'Status unknown: none of your calendars could be read.';
 }
 
 export function icloudDiscovery(name: string, found: string[], used: string[]): string {
