@@ -2,6 +2,12 @@
 
 All notable changes to Busy Light are recorded here. Versions follow [semantic versioning](https://semver.org).
 
+## Unreleased
+
+### Changed
+
+- Homebridge's own plugin checks now run on GitHub for every change. Nothing in the plugin changes.
+
 ## 1.0.2 (2026-12-29)
 
 Busy Light no longer says you are free when it cannot know. No configuration change.
